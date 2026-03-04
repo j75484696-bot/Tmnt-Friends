@@ -1,0 +1,544 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>TMNT</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+
+  html, body {
+    background: transparent;
+    overflow: hidden;
+    width: 100vw;
+    height: 160px;
+    -webkit-app-region: no-drag;
+  }
+
+  /* Quit button — top right */
+  #quit-btn {
+    position: fixed;
+    top: 6px;
+    right: 10px;
+    background: rgba(0,0,0,0.6);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.3);
+    border-radius: 3px;
+    font-size: 10px;
+    font-family: monospace;
+    padding: 2px 7px;
+    cursor: pointer;
+    z-index: 99999;
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  body:hover #quit-btn { opacity: 1; }
+  #quit-btn:hover { background: rgba(180,0,0,0.8); }
+
+  .turtle-wrapper {
+    position: fixed;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    cursor: pointer;
+    z-index: 9999;
+    user-select: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .speech-bubble {
+    background: #111;
+    color: #fff;
+    border: 2px solid #fff;
+    padding: 3px 8px;
+    font-size: 9px;
+    font-family: 'Courier New', monospace;
+    border-radius: 3px;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: all 0.2s;
+    margin-bottom: 3px;
+    position: relative;
+    pointer-events: none;
+    text-shadow: 0 0 6px rgba(255,255,255,0.5);
+  }
+  .speech-bubble.show { opacity:1; transform:translateY(0); }
+  .speech-bubble::after {
+    content:'';
+    position:absolute;
+    bottom:-5px; left:50%;
+    transform:translateX(-50%);
+    border:3px solid transparent;
+    border-top-color:#fff;
+  }
+
+  canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    display: block;
+  }
+
+  .turtle-shadow {
+    width: 52px;
+    height: 7px;
+    background: radial-gradient(ellipse, rgba(0,0,0,0.55) 0%, transparent 75%);
+    margin-top: -3px;
+  }
+
+  /* Hover glow per turtle */
+  .turtle-wrapper:hover canvas {
+    filter: brightness(1.25) drop-shadow(0 0 6px var(--glow));
+  }
+
+  /* Hide/show transition */
+  .turtle-wrapper {
+    transition: opacity 0.3s, transform 0.3s;
+  }
+  .turtle-wrapper.hidden {
+    opacity: 0;
+    transform: translateY(40px);
+    pointer-events: none;
+  }
+
+  /* Indicator pill shown when turtles are hidden */
+  #hidden-indicator {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 70px;
+    height: 70px;
+    border-radius: 50%;
+    background:
+      repeating-conic-gradient(#2a2a2a 0deg 30deg, #333 30deg 60deg);
+    border: 6px solid #1a1a1a;
+    box-shadow:
+      0 0 0 3px #444,
+      0 0 0 6px #222,
+      inset 0 0 15px rgba(0,0,0,0.8),
+      0 4px 15px rgba(0,0,0,0.9);
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+    z-index: 99998;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Sewer cover cross bars */
+  #hidden-indicator::before {
+    content: '';
+    position: absolute;
+    width: 85%;
+    height: 85%;
+    border-radius: 50%;
+    border: 3px solid #444;
+    background: transparent;
+    box-shadow:
+      inset 2px 0 0 #444,
+      inset -2px 0 0 #444,
+      inset 0 2px 0 #444,
+      inset 0 -2px 0 #444;
+  }
+
+  /* Inner ring */
+  #hidden-indicator::after {
+    content: '';
+    position: absolute;
+    width: 35%;
+    height: 35%;
+    border-radius: 50%;
+    background: #2a2a2a;
+    border: 2px solid #444;
+    box-shadow: inset 0 0 6px rgba(0,0,0,0.9);
+    pointer-events: all;
+cursor: grab;
+  }
+
+
+  #hidden-indicator.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<button id="quit-btn" onclick="require('electron').remote ? require('electron').remote.app.quit() : require('electron').ipcRenderer.send('quit')">✕ quit</button>
+<div id="hidden-indicator"></div>
+
+<script>
+// ─── IPC for quit ───
+try {
+  const { ipcRenderer } = require('electron');
+  document.getElementById('quit-btn').onclick = () => ipcRenderer.send('quit');
+
+  // Mouse passthrough on transparent regions
+  document.addEventListener('mousemove', e => {
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    ipcRenderer.send('set-ignore-mouse', !el || el === document.documentElement || el === document.body);
+  });
+
+  // Listen for toggle from global hotkey
+  ipcRenderer.on('toggle-turtles', () => toggleTurtles());
+} catch(e) {}
+
+// ── HIDE / SHOW TOGGLE ──
+// Ctrl+Space anywhere on screen toggles all turtles
+let turtlesVisible = true;
+const indicator = document.getElementById('hidden-indicator');
+
+function toggleTurtles() {
+  turtlesVisible = !turtlesVisible;
+  document.querySelectorAll('.turtle-wrapper').forEach(w => {
+    w.classList.toggle('hidden', !turtlesVisible);
+  });
+  indicator.classList.toggle('show', !turtlesVisible);
+}
+
+// Drag the sewer cover
+let dragging = false;
+let dragOffsetX = 0;
+let dragOffsetY = 0;
+
+indicator.addEventListener('mousedown', e => {
+  dragging = true;
+  const rect = indicator.getBoundingClientRect();
+  dragOffsetX = e.clientX - rect.left;
+  dragOffsetY = e.clientY - rect.top;
+  indicator.style.cursor = 'grabbing';
+  indicator.style.transition = 'none';
+  e.stopPropagation();
+});
+
+document.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  indicator.style.left = (e.clientX - dragOffsetX) + 'px';
+  indicator.style.top  = (e.clientY - dragOffsetY) + 'px';
+  indicator.style.transform = 'none'; // override the translateX(-50%)
+});
+
+document.addEventListener('mouseup', () => {
+  if (!dragging) return;
+  dragging = false;
+  indicator.style.cursor = 'grab';
+  indicator.style.transition = 'opacity 0.3s';
+});
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.code === 'Space') {
+    e.preventDefault();
+    toggleTurtles();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+//   PIXEL SPRITE ENGINE
+//   Draws all 4 turtles with correct colors from the reference image
+// ══════════════════════════════════════════════════════════════════
+
+const SCALE = 2;
+const GW = 28, GH = 26;
+const CW = GW*SCALE, CH = GH*SCALE;
+
+// Shared palette
+const K  = '#0d0d0d';  // black outline
+const G  = '#2d7d00';  // body green
+const g  = '#3da000';  // mid green highlight
+const L  = '#5cc800';  // light green
+const Gs = '#1a4d00';  // green shadow
+const S  = '#c8a020';  // shell gold
+const Sd = '#7a5c00';  // shell dark lines
+const Sl = '#f0d060';  // shell highlight
+const T  = '#d4a055';  // skin/face tan
+const Td = '#a07030';  // tan shadow
+const W  = '#ffffff';  // white
+const Bl = '#8b4513';  // belt leather
+
+// Per-turtle bandana colors
+const BANDANAS = {
+  raph:  { main:'#cc1800', dark:'#880e00', glow:'#ff4422' },
+  leo:   { main:'#1a6fcc', dark:'#0d3d88', glow:'#44aaff' },
+  mikey: { main:'#e06c00', dark:'#8B3c00', glow:'#ff9933' },
+  donnie:{ main:'#7b2d8b', dark:'#45165a', glow:'#cc66ff' },
+};
+
+function buildFrame(turtle, state, tick) {
+  const { main:B, dark:Bd } = BANDANAS[turtle];
+  const grid = Array.from({length:GH}, ()=>Array(GW).fill(null));
+
+  const set = (x,y,c) => { if(x>=0&&x<GW&&y>=0&&y<GH) grid[y][x]=c; };
+  const rect = (x,y,w,h,c) => { for(let dy=0;dy<h;dy++) for(let dx=0;dx<w;dx++) set(x+dx,y+dy,c); };
+  const border = (x,y,w,h) => {
+    for(let dx=0;dx<w;dx++){set(x+dx,y,K);set(x+dx,y+h-1,K);}
+    for(let dy=0;dy<h;dy++){set(x,y+dy,K);set(x+w-1,y+dy,K);}
+  };
+
+  // ── HEAD ──
+  rect(9,1,10,9,G);
+  rect(10,1,8,1,g);           // top highlight
+  // Bandana wraps top of head
+  rect(8,1,12,4,B);
+  rect(8,1,12,1,Bd);           // bandana top shadow
+  // Eye holes
+  rect(10,3,2,2,T); rect(15,3,2,2,T);
+  // Pupils (black with white glint)
+  set(10,3,K);set(11,3,K);set(10,4,K);set(11,4,K);
+  set(15,3,K);set(16,3,K);set(15,4,K);set(16,4,K);
+  set(10,3,W);set(15,3,W);     // glints
+  // Bandana tail streaming right
+  rect(20,2,3,1,B); rect(21,3,3,2,Bd); rect(22,4,2,1,K);
+  // Nose/mouth area
+  rect(10,5,8,4,T);
+  rect(11,5,6,1,G);            // forehead line
+  rect(12,7,4,1,Td);           // mouth
+  set(13,8,K);set(14,8,K);     // chin shadow
+  // Head outline
+  for(let y=1;y<9;y++){set(8,y,K);set(19,y,K);}
+  for(let x=9;x<19;x++){set(x,0,K);set(x,9,K);}
+
+  // ── NECK ──
+  rect(12,9,4,2,G);
+  set(11,9,K);set(16,9,K);set(11,10,K);set(16,10,K);
+
+  // ── SHELL / BODY ──
+  rect(7,11,14,8,G);           // body sides (green)
+  rect(9,11,10,7,S);           // shell front gold
+  rect(9,11,10,1,Sl);          // shell top highlight
+  // Shell segment lines
+  for(let y=11;y<18;y++){set(12,y,Sd);set(15,y,Sd);}
+  rect(9,13,10,1,Sd);
+  rect(9,16,10,1,Sd);
+  // Shell outline
+  border(9,11,10,7);
+  // Belly plate between legs
+  rect(10,17,8,2,S);
+  rect(10,17,8,1,Sl);
+
+  // ── BELT ──
+  rect(7,18,14,2,B);
+  rect(12,18,4,2,Bl);
+  set(13,18,S); set(14,18,S);  // buckle shine
+  for(let x=7;x<21;x++){set(x,18,K);set(x,19,K);}
+  set(7,18,K);set(20,18,K);
+
+  // Body side outline
+  for(let y=11;y<19;y++){set(7,y,K);set(20,y,K);}
+  for(let x=7;x<21;x++) set(x,11,K);
+
+  // ── ARMS ──
+  if(state==='training') {
+    const phase = Math.floor(tick/8)%4;
+    if(phase===0||phase===2) {
+      // Left punch
+      rect(2,12,5,3,G); rect(1,13,3,2,T); border(2,12,5,3); border(1,13,3,2);
+      // Right guard
+      rect(21,14,4,3,G); rect(22,15,2,2,T); border(21,14,4,3);
+    } else {
+      // Right punch
+      rect(21,12,5,3,G); rect(23,13,2,2,T); border(21,12,5,3); border(23,13,2,2);
+      // Left guard
+      rect(4,14,4,3,G); rect(4,15,2,2,T); border(4,14,4,3);
+    }
+  } else if(state==='eating') {
+    // Left arm raised holding pizza
+    rect(4,9,4,5,G); rect(2,7,4,3,T); border(4,9,4,5); border(2,7,4,3);
+    // Pizza slice
+    set(1,6,'#f5c842'); set(2,6,'#f5c842'); set(3,6,'#f5c842');
+    set(1,5,'#cc2200'); set(2,5,'#f5c842');  // pepperoni
+    set(3,5,'#cc2200');
+    // Right arm normal
+    rect(21,12,3,5,G); rect(21,16,3,2,T); border(21,12,3,5);
+  } else if(state==='backflip') {
+    rect(2,8,5,3,G); rect(1,8,2,2,T); border(2,8,5,3);
+    rect(21,8,5,3,G); rect(24,8,2,2,T); border(21,8,5,3);
+  } else {
+    // Idle/walk — arms slightly swinging
+    const swing = Math.sin(tick*0.12)*1.5;
+    const la = Math.round(swing);
+    rect(5,12+la,3,5,G); rect(5,16+la,3,2,T); border(5,12+la,3,5);
+    rect(20,12-la,3,5,G); rect(20,16-la,3,2,T); border(20,12-la,3,5);
+  }
+
+  // ── LEGS / FEET ──
+  if(state==='backflip') {
+    rect(9,18,4,4,G); border(9,18,4,4);
+    rect(15,18,4,4,G); border(15,18,4,4);
+  } else if(state==='training') {
+    const phase2 = Math.floor(tick/8)%2;
+    if(phase2===0){
+      rect(8,20,5,4,G); rect(7,23,6,2,G); border(8,20,5,4);
+      rect(15,20,5,4,G); rect(15,23,6,2,G); border(15,20,5,4);
+    } else {
+      rect(9,20,4,5,G); rect(8,24,6,2,G); border(9,20,4,5);
+      rect(15,20,4,5,G); rect(14,24,6,2,G); border(15,20,4,5);
+    }
+  } else {
+    // Walk cycle
+    const wt = Math.floor(tick/12)%4;
+    const ll = (wt===1||wt===2)?2:0;
+    const rl = (wt===3||wt===0)?2:0;
+    // Left leg
+    rect(8,20-ll,5,4+ll,G); rect(7,23,6,2,G);
+    border(8,20-ll,5,4+ll);
+    // Right leg
+    rect(15,20-rl,5,4+rl,G); rect(14,23,6,2,G);
+    border(15,20-rl,5,4+rl);
+  }
+
+  return grid;
+}
+
+function renderGrid(ctx, grid) {
+  ctx.clearRect(0,0,CW,CH);
+  for(let y=0;y<grid.length;y++) {
+    for(let x=0;x<grid[y].length;x++) {
+      const c=grid[y][x];
+      if(c){ ctx.fillStyle=c; ctx.fillRect(x*SCALE,y*SCALE,SCALE,SCALE); }
+    }
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════
+//   TURTLE DEFINITIONS — all 4 turtles
+// ══════════════════════════════════════════════════════════════════
+const TURTLES = [
+  {
+    id:'leo', name:'Leo', startPct:18,
+    quotes:{
+      idle:    ['Focus...','Turtles fight together!','Honour above all.','Stay sharp.'],
+      eating:  ['Pizza break!','Even warriors eat.','Pepperoni rules!'],
+      training:['HIIYAH!','Perfect form!','Again!','Discipline!'],
+      backflip:['Whoa!','Nailed it!','Impressive, right?'],
+      hover:   ['I see you.','Careful.','Eyes forward.','Back off.'],
+    }
+  },
+  {
+    id:'raph', name:'Raph', startPct:36,
+    quotes:{
+      idle:    ["Let's GO!",'I\'m the best!','...','Bring it!'],
+      eating:  ['Mmm pizza!','Extra cheese!','Cowabunga!'],
+      training:['HIIYAH!','Feel the BURN!','Ninjutsu!'],
+      backflip:['WHOOOA!','RADICAL!','Watch this!'],
+      hover:   ['Back off!','You lookin at me?','Sup!'],
+    }
+  },
+  {
+    id:'mikey', name:'Mikey', startPct:54,
+    quotes:{
+      idle:    ['Dude!','Party time!','So rad!','Gnarly!'],
+      eating:  ['PIZZA!!','Best. Day. Ever!','Nom nom nom!'],
+      training:['Nunchuck time!','Booyakasha!','Too fast for ya!'],
+      backflip:['YOLO!','Did you see that?!','Radical dude!'],
+      hover:   ['Hey buddy!','Wanna pizza?','Cowabunga!'],
+    }
+  },
+  {
+    id:'donnie', name:'Donnie', startPct:72,
+    quotes:{
+      idle:    ['Calculating...','Fascinating.','Hmm...','Theoretically...'],
+      eating:  ['Fuel intake!','Pizza = energy','Optimal nutrition!'],
+      training:['Bo staff mastery!','Leverage and force!','Precise!'],
+      backflip:['Angular momentum!','Physics!','Calculating... done!'],
+      hover:   ['Intriguing.','Hello.','Run a scan...','Noted.'],
+    }
+  },
+];
+
+const CYCLE = [
+  {state:'idle',     ms:3500},
+  {state:'training', ms:2800},
+  {state:'idle',     ms:2000},
+  {state:'eating',   ms:3200},
+  {state:'idle',     ms:1800},
+  {state:'backflip', ms:1100},
+  {state:'idle',     ms:2500},
+];
+
+// ══════════════════════════════════════════════════════════════════
+//   SPAWN TURTLES
+// ══════════════════════════════════════════════════════════════════
+TURTLES.forEach(td => {
+  const wrap = document.createElement('div');
+  wrap.className = 'turtle-wrapper';
+  wrap.style.setProperty('--glow', BANDANAS[td.id].glow);
+  wrap.style.left = (td.startPct * window.innerWidth / 100) + 'px';
+
+  const bubble = document.createElement('div');
+  bubble.className = 'speech-bubble';
+
+  const canvas = document.createElement('canvas');
+  canvas.width=CW; canvas.height=CH;
+  canvas.style.width=CW+'px'; canvas.style.height=CH+'px';
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const shadow = document.createElement('div');
+  shadow.className = 'turtle-shadow';
+
+  wrap.appendChild(bubble);
+  wrap.appendChild(canvas);
+  wrap.appendChild(shadow);
+  document.body.appendChild(wrap);
+
+  // State
+  let state='idle', tick=0, cycleIdx=0;
+  let posX = td.startPct * window.innerWidth / 100;
+  let walkDir=1, flipX=false;
+  let bubbleTimer=null, cycleTimer=null;
+
+  const rnd = arr => arr[Math.floor(Math.random()*arr.length)];
+
+  function showBubble(text,ms=2400) {
+    bubble.textContent=text;
+    bubble.classList.add('show');
+    clearTimeout(bubbleTimer);
+    bubbleTimer=setTimeout(()=>bubble.classList.remove('show'),ms);
+  }
+
+  function nextCycle() {
+    const step=CYCLE[cycleIdx%CYCLE.length];
+    state=step.state; cycleIdx++;
+    showBubble(rnd(td.quotes[state]));
+    cycleTimer=setTimeout(nextCycle, step.ms);
+  }
+
+  function loop() {
+    tick++;
+    // Walk during idle
+    if(state==='idle') {
+      posX += walkDir*0.55;
+      if(posX>window.innerWidth-CW-8){walkDir=-1;flipX=true;}
+      if(posX<8){walkDir=1;flipX=false;}
+      wrap.style.left=posX+'px';
+    }
+    canvas.style.transform = flipX?'scaleX(-1)':'scaleX(1)';
+    renderGrid(ctx, buildFrame(td.id, state, tick));
+    requestAnimationFrame(loop);
+  }
+
+  // Interactions
+  wrap.addEventListener('mouseenter',()=>{
+    showBubble(rnd(td.quotes.hover),1600);
+  });
+
+  wrap.addEventListener('click',()=>{
+    clearTimeout(cycleTimer);
+    state='backflip';
+    showBubble(rnd(td.quotes.backflip),1000);
+    setTimeout(()=>{ state='idle'; nextCycle(); },1200);
+  });
+
+  // Right-click = force eat pizza
+  wrap.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    clearTimeout(cycleTimer);
+    state='eating';
+    showBubble(rnd(td.quotes.eating),3000);
+    setTimeout(()=>{ state='idle'; nextCycle(); },3200);
+  });
+
+  nextCycle();
+  loop();
+});
+</script>
+</body>
+</html>
